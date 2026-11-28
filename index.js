@@ -18,7 +18,7 @@
  * a service registered with `ctx.provide()`, a `typertRemote` binding, and the prototype
  * marker the gateway's source fallback reads.
  */
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
@@ -63,6 +63,35 @@ function profileDirectory() {
   if (process.env.DSH_PROFILE_DIR) return process.env.DSH_PROFILE_DIR;
   const name = process.env.DSH_PROFILE || 'desktop';
   return join(homedir(), '.dsh', 'profiles', name);
+}
+
+/**
+ * The sessions directory sits beside `profiles/` in the DSH home. It is the only place
+ * that still proves a conversation existed after the registry stopped listing it, so
+ * pruning consults it before deleting a record.
+ */
+function sessionsDirectory() {
+  if (process.env.DSH_SESSIONS_DIR) return process.env.DSH_SESSIONS_DIR;
+  if (process.env.DSH_HOME) return join(process.env.DSH_HOME, 'sessions');
+  return join(homedir(), '.dsh', 'sessions');
+}
+
+/**
+ * True when some bucket under the sessions directory still holds this session.
+ * An unreadable root answers `true`: "cannot tell" must never delete a record.
+ */
+function sessionLogExists(sessionId, root) {
+  let buckets;
+  try {
+    buckets = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return true;
+  }
+  for (const bucket of buckets) {
+    if (!bucket.isDirectory()) continue;
+    if (existsSync(join(root, bucket.name, sessionId))) return true;
+  }
+  return false;
 }
 
 /** Normalise one stored entry into a clean list of tool names. */
@@ -332,6 +361,8 @@ export const inject = ['tools', 'agents'];
 
 export function apply(ctx, config = {}) {
   const store = new SelectionStore(config?.stateFile);
+  /** Where conversation logs live; pruning needs it as a second opinion. */
+  const sessionsRoot = config?.sessionsRoot ?? sessionsDirectory();
   /** session id -> disposers of that agent's own restriction and guard layers */
   const layers = new Map();
   /** session id -> what could not be applied, so the UI can stop claiming it worked */
@@ -687,12 +718,19 @@ export function apply(ctx, config = {}) {
       // Without a listing, "absent from the set" means "unknown", not "gone": prune nothing.
       if (!listed) return { removed: 0, stale: 0 };
       let removed = 0;
+      let kept = 0;
       for (const id of store.sessionIds()) {
         if (present.has(id)) continue;
+        // The listing is filtered by access scope, so an unlisted id may still be a real
+        // conversation. Only a record with no log on disk is provably dead; keep the rest.
+        if (sessionLogExists(id, sessionsRoot)) {
+          kept += 1;
+          continue;
+        }
         store.clearRecord(id);
         removed += 1;
       }
-      return { removed, stale: 0 };
+      return { removed, stale: 0, kept };
     }
 
     /** Whether brand-new sessions start in guest mode. */

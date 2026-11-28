@@ -1,7 +1,13 @@
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { apply, inject, SelectionStore } from './index.js';
+
+// `apply()` builds its store from DSH_PROFILE_DIR. Point that at a throwaway directory
+// before anything runs: otherwise a smoke run writes test sessions into the real
+// profile's state.json (session-1, session-77 …), which the settings page then shows.
+process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-tool-picker-profile-'));
+
+const { apply, inject, SelectionStore } = await import('./index.js');
 
 const registered = [];
 const layers = [];
@@ -288,8 +294,12 @@ console.log('BLANK ROW HIDDEN', JSON.stringify((await blankPicker.sessions()).se
 
 // --- a record whose conversation is gone is hidden, and can be pruned -------------
 const staleFile = join(mkdtempSync(join(tmpdir(), 'dsh-tool-picker-')), 'state.json');
+const staleSessions = mkdtempSync(join(tmpdir(), 'dsh-tool-picker-sessions-'));
+// A log on disk proves the conversation is real even when the listing left it out.
+mkdirSync(join(staleSessions, '--bucket--', 'session-hidden-but-alive'), { recursive: true });
 const staleSeed = new SelectionStore(staleFile);
 staleSeed.setRecord('session-gone', { disabled: [], guest: true });
+staleSeed.setRecord('session-hidden-but-alive', { disabled: ['read'], guest: false });
 staleSeed.setRecord('session-ok', { disabled: ['bash'], guest: false });
 const staleRegistered = [];
 const staleCtx = {
@@ -304,7 +314,7 @@ const staleCtx = {
     return undefined;
   },
 };
-apply(staleCtx, { stateFile: staleFile });
+apply(staleCtx, { stateFile: staleFile, sessionsRoot: staleSessions });
 const [, stalePicker] = staleRegistered.find(([name]) => name === 'toolPicker');
 const staleFeed = await stalePicker.sessions();
 console.log('STALE ROW HIDDEN', JSON.stringify({ rows: staleFeed.sessions.map((row) => row.id), stale: staleFeed.stale }));
