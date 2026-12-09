@@ -93,6 +93,30 @@ console.log('guard array of paths', probe('read', { paths: ['notes.txt', 'D:\\se
 console.log('guard prose allowed ', probe('write', { file_path: 'notes.md', content: 'see C:\\Windows\\win.ini and ../escape.txt' }));
 console.log('guard url allowed   ', probe('fetch', { url: 'https://example.com/a/b' }));
 
+// --- wildcard patterns are locations even without a separator --------------------
+// `*.json` carries no `/`, so the shape test alone would wave it through; it still names
+// the cwd. `../*.json` and a drive-letter pattern escape and must be refused.
+console.log('guard glob bare cwd ', probe('glob', { pattern: '*.json' }));
+console.log('guard glob bare up  ', probe('glob', { pattern: '../*.json' }));
+console.log('guard glob drive    ', probe('glob', { pattern: 'C:\\*.json' }));
+console.log('guard glob brace up ', probe('glob', { pattern: '{../secret,*}.json' }));
+console.log('guard glob deeper   ', probe('glob', { pattern: 'a/b/../../*.json' }));
+console.log('guard include sub   ', probe('grep', { pattern: 'x', include: '../../**/*.ts' }));
+console.log('guard include name  ', probe('grep', { pattern: 'x', include: '*.ts' }));
+console.log('guard read match    ', probe('read', { file_path: 'a' + 'b'.repeat(40) + '/notes.txt' }));
+console.log('guard pattern strict', probe('glob', { pattern: 'src/**/*.ts' }));
+
+// --- a path in a field that used to be exempt -----------------------------------
+// `query` / `code` / `script` / `command` are no longer skipped wholesale: they are prose
+// only by convention, and a plugin may well put a location in them.
+console.log('guard query path    ', probe('db_query', { query: 'C:\\Windows\\win.ini' }));
+console.log('guard code path     ', probe('run_snippet', { code: '../escape.py' }));
+
+// --- depth is a refusal, not a pass ----------------------------------------------
+let deep = { file_path: 'notes.txt' };
+for (let level = 0; level < 40; level += 1) deep = { nested: deep };
+console.log('guard very deep     ', probe('multi_edit', deep));
+
 console.log('CMD list', JSON.stringify(command.handler({ agent, rawInput: '' })));
 console.log('CMD off', JSON.stringify(command.handler({ agent, rawInput: 'off read' })));
 console.log('CMD off batch', JSON.stringify(command.handler({ agent, rawInput: 'off bash, pwsh' })));

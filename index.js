@@ -53,11 +53,21 @@ const CONTENT_FIELDS = new Set([
   'diff',
   'description',
   'instructions',
-  'query',
-  'command',
-  'script',
-  'code',
 ]);
+
+/**
+ * Fields whose value is a location or a glob, never prose. They are checked even when the
+ * value would not pass `looksLikePath()`: `glob` takes `pattern: "*.json"`, which is a
+ * location the tool resolves against the session cwd even though it carries no separator.
+ */
+const LOCATION_FIELDS = new Set(['path', 'file_path', 'file', 'filename', 'directory', 'dir', 'folder', 'cwd', 'pattern', 'glob', 'include']);
+
+/**
+ * How deep into an argument tree the guard walks. Nested arrays and objects are legal tool
+ * arguments, so the limit must be comfortably above any real shape: a path the guard never
+ * visits is a path it waves through.
+ */
+const MAX_ARGUMENT_DEPTH = 32;
 
 function profileDirectory() {
   if (process.env.DSH_PROFILE_DIR) return process.env.DSH_PROFILE_DIR;
@@ -292,6 +302,30 @@ function looksLikePath(value) {
 }
 
 /**
+ * The directory part of a glob, up to the first segment that contains a wildcard. `*.json`
+ * has none (it means "in the cwd"), `../*.json` has `..`, and `src/**‍/*.ts` has `src`.
+ *
+ * Two shapes are not a prefix at all. A brace alternation can branch into another directory
+ * (`{../secret,*}.json`), and a literal `..` deeper in the pattern (`a/b/../../*`) climbs
+ * back out after a harmless-looking `a/b`. Neither reduces to one base directory, so rather
+ * than guess, the caller refuses: a glob the guard cannot resolve is a glob it cannot vouch
+ * for.
+ */
+function globBase(pattern) {
+  if (/[{}]/.test(pattern)) return undefined;
+  const segments = pattern.split(/[\\/]/);
+  const head = [];
+  for (const segment of segments) {
+    if (/[*?[\]]/.test(segment)) break;
+    if (segment === '..') return undefined;
+    head.push(segment);
+  }
+  // A pattern that is nothing but wildcards stays in the cwd, which is inside the workspace.
+  if (head.length === 0 || head.length === segments.length) return '.';
+  return head.join('/');
+}
+
+/**
  * Reject one candidate path when it leaves the workspace, lexically or through a link.
  * Returns a message suitable for the model, or undefined when the path is fine.
  */
@@ -302,16 +336,39 @@ function escapeReason(name, raw, root, realRoot) {
 }
 
 /**
+ * Reject one glob pattern when the directory it expands in leaves the workspace. A pattern
+ * with no wildcard is just a path and takes the ordinary check; the wildcard branch keeps
+ * `*.json` (cwd, fine) apart from `..\\*.json` and `C:\\*.json` (escapes).
+ */
+function globReason(name, raw, root, realRoot) {
+  if (!/[*?[\]{}]/.test(raw)) return escapeReason(name, raw, root, realRoot);
+  if (isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return escapeReason(name, raw, root, realRoot);
+  const base = globBase(raw);
+  if (base === undefined) {
+    return `访客模式：${name} 的匹配式 "${raw}" 含花括号或内嵌的 ..，无法确认只命中工作区（工作区：${root}）`;
+  }
+  return escapeReason(name, base, root, realRoot);
+}
+
+/**
  * Walk every argument of one call and collect the first path that escapes. No field name
- * list is trusted here: any string that *looks* like a path is checked, so a filesystem
- * tool from another plugin (`notebook_path`, `target_file`, …) cannot slip through, while
- * prose fields (a document that mentions `C:\…`) stay untouched.
+ * list is trusted to decide *what* is a path: any string that looks like one is checked, so
+ * a filesystem tool from another plugin (`notebook_path`, `target_file`, …) cannot slip
+ * through. Field names only add checks — `pattern` is a glob even when it carries no
+ * separator — and only a short list of prose fields is exempt.
+ *
+ * Running out of depth is a refusal, not a pass: an argument tree the guard cannot read is
+ * one it cannot vouch for.
  */
 function firstEscape(exec, root, realRoot) {
   const walk = (value, key, depth) => {
-    if (depth > 6 || value === null || value === undefined) return undefined;
+    if (depth > MAX_ARGUMENT_DEPTH) {
+      return `访客模式：${exec.name} 的参数嵌套过深，无法确认是否越出工作区（工作区：${root}）`;
+    }
+    if (value === null || value === undefined) return undefined;
     if (typeof value === 'string') {
       if (key !== undefined && CONTENT_FIELDS.has(key)) return undefined;
+      if (key !== undefined && LOCATION_FIELDS.has(key)) return globReason(exec.name, value, root, realRoot);
       if (!looksLikePath(value)) return undefined;
       return escapeReason(exec.name, value, root, realRoot);
     }
@@ -446,6 +503,7 @@ export function apply(ctx, config = {}) {
         description: descriptions.get(name) ?? (typeof view.visible.get(name)?.description === 'string' ? view.visible.get(name).description : ''),
       }));
     const refusal = refusals.get(sessionId);
+    const problems = degraded.get(sessionId) ?? [];
     return {
       sessionId,
       live: true,
@@ -454,7 +512,13 @@ export function apply(ctx, config = {}) {
       enabledCount: tools.filter((tool) => tool.enabled).length,
       blocked: refusal?.count ?? 0,
       lastBlocked: refusal?.last ?? '',
-      degraded: [...(degraded.get(sessionId) ?? [])],
+      degraded: [...problems],
+      // A row that still shows as enabled is a lie once its restriction layer failed: the
+      // tool is really callable. The client needs to know that a degraded board must not be
+      // drawn as "these switches are in effect".
+      degradedNames: problems.length === 0 ? [] : tools.filter((tool) => !tool.enabled).map((tool) => tool.name),
+      // Guest mode promises two things; report which of them actually landed.
+      guestGuardActive: guestOn && !problems.some((problem) => problem.startsWith('路径守卫未生效')),
     };
   }
 
@@ -858,9 +922,9 @@ export function apply(ctx, config = {}) {
           if (result.live !== true) return `会话 ${sessionId} 已不在运行`;
           const off = result.tools.filter((tool) => !tool.enabled).map((tool) => tool.name);
           const head = `本会话工具 ${result.enabledCount}/${result.tools.length} 已启用`;
-          const guest = result.guest ? '（访客模式：仅工作区）' : '';
+          const guest = result.guest ? (result.guestGuardActive === false ? '（访客模式：路径守卫未生效，仅 shell 关闭）' : '（访客模式：仅工作区）') : '';
           const blocked = result.blocked > 0 ? `；已拦截 ${result.blocked} 次越界访问` : '';
-          const broken = result.degraded.length > 0 ? `；注意：${result.degraded.join('；')}` : '';
+          const broken = result.degraded.length > 0 ? `；注意：这些开关没有生效，工具实际仍可调用——${result.degraded.join('；')}` : '';
           const body = off.length === 0 ? `${head}${guest}，没有关闭的工具` : `${head}${guest}；已关闭：${off.join(', ')}`;
           return `${body}${blocked}${broken}`;
         };
@@ -885,7 +949,17 @@ export function apply(ctx, config = {}) {
             const record = store.recordOf(sessionId);
             const next = name === 'off' ? false : name === 'on' ? true : !record.guest;
             picker.setGuest(sessionId, next);
-            return { kind: 'success', text: `${next ? '已开启访客模式：文件操作仅限本工作区，shell 与子代理已关闭' : '已关闭访客模式'}。${describe(current())}` };
+            // `setGuest` records a failed guard instead of throwing, so the answer has to be
+            // read back: claiming "files are locked to the workspace" while the guard never
+            // installed is exactly the kind of quiet downgrade this command must not do.
+            if (next) {
+              const after = current();
+              if (after.live === true && after.guestGuardActive !== true) {
+                return { kind: 'error', text: `访客模式已记录，但路径守卫没有生效：${(after.degraded ?? []).join('；') || '原因未知'}。当前只有 shell 与子代理被关闭。` };
+              }
+              return { kind: 'success', text: `已开启访客模式：文件操作仅限本工作区，shell 与子代理已关闭。${describe(after)}` };
+            }
+            return { kind: 'success', text: `已关闭访客模式。${describe(current())}` };
           }
           if (verb === 'prune') {
             // Listing stored sessions is asynchronous and this command handler answers

@@ -80,6 +80,8 @@ window.__ModuleLoader__.load({
   blocked: '已拦截 {n} 次越界访问',
   blockedNone: '暂时没有越界访问',
   degraded: '部分设置没生效',
+  degradedTools: '以下工具其实仍可调用：{tools}',
+  guestGuardFailed: '路径守卫没有生效：文件操作并未被限制在工作区内',
       defaultGuest: '新对话默认开启',
       defaultGuestHint: '新建会话自动带访客模式；现有会话不受影响',
       switchOn: '已开启',
@@ -195,6 +197,8 @@ window.__ModuleLoader__.load({
   blocked: 'Blocked {n} out-of-workspace attempt(s)',
   blockedNone: 'No out-of-workspace attempts yet',
   degraded: 'Some switches did not apply',
+  degradedTools: 'These tools are actually still callable: {tools}',
+  guestGuardFailed: 'The path guard did not install: file operations are not confined to the workspace',
       defaultGuest: 'New chats default on',
       defaultGuestHint: 'Fresh sessions start in guest mode; existing ones keep their own state',
       switchOn: 'On',
@@ -931,6 +935,18 @@ window.__ModuleLoader__.load({
           const blocked = board.blocked ?? 0;
           statusNotes.push(
             h('div', { key: 'blocked', style: styles.statusNote }, blocked > 0 ? t('blocked').replace('{n}', String(blocked)) : t('blockedNone')),
+          );
+          // Guest mode promises "files stay in the workspace". When the guard never installed
+          // that promise is void and the tool is callable, so say it here rather than let the
+          // green switch imply protection.
+          if (board.guestGuardActive === false) {
+            statusNotes.push(h('div', { key: 'guard-gone', style: styles.statusBad }, t('guestGuardFailed')));
+          }
+        }
+        const degradedNames = board?.degradedNames ?? [];
+        if (degradedNames.length > 0) {
+          statusNotes.push(
+            h('div', { key: 'degraded-names', style: styles.statusBad }, t('degradedTools').replace('{tools}', degradedNames.join(', '))),
           );
         }
         for (const [index, note] of (board?.degraded ?? []).entries()) {
