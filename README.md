@@ -206,7 +206,7 @@ node smoke.mjs        # 假 ctx 跑一遍 state/setEnabled/setGuest/templates/�
 node --check client.js
 ```
 
-`smoke.mjs` 用伪造的 `ctx`（tools/agents/provide/on/inject）验证 Host 侧逻辑，不需要启动 DSH。最后几条断言覆盖：访客强制行、新装工具不被误判为关闭、空会话不出现在设置页、原子写不留 `.tmp`、`package.json` 与 `client.js` 版本号一致。
+`smoke.mjs` 用伪造的 `ctx`（tools/agents/provide/on/inject）验证 Host 侧逻辑，不需要启动 DSH。最后几条断言覆盖：访客强制行、新装工具不被误判为关闭、空会话不出现在设置页、原子写不留 `.tmp`、`package.json` 与 `client.js` 版本号一致。末尾另有一组**访客守卫越界回归矩阵**（`firstEscape` 导出后直接断言），任何越界路径必须被拒、正文里提到路径必须放行、嵌套过深必须被拒；不通过时 `node smoke.mjs` 以非零退出。
 
 ## License
 

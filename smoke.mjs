@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 // profile's state.json (session-1, session-77 …), which the settings page then shows.
 process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-tool-picker-profile-'));
 
-const { apply, inject, SelectionStore } = await import('./index.js');
+const { apply, inject, SelectionStore, firstEscape } = await import('./index.js');
 
 const registered = [];
 const layers = [];
@@ -416,3 +416,52 @@ const source = readFileSync(join('.', 'client.js'), 'utf8');
 const clientVersion = /const VERSION = '([^']+)'/.exec(source)?.[1];
 console.log('VERSION MATCH', JSON.stringify({ package: pkg.version, client: clientVersion, ok: pkg.version === clientVersion }));
 
+// --- guest guard regression matrix ------------------------------------------------
+// Every known file-shaped tool shape must be refused when it points outside the
+// workspace, while prose that merely mentions a path stays allowed. These assertions
+// fail the smoke run (non-zero exit) instead of only printing a probe line.
+const guardRoot = mkdtempSync(join(tmpdir(), 'dsh-tool-picker-guard-'));
+const guardRealRoot = realpathSync.native(guardRoot);
+const outsideAbsolute = join(guardRoot, '..', 'dsh-tool-picker-outside.txt');
+const guardCases = [
+  ['read absolute escape', 'read', { file_path: outsideAbsolute }, true],
+  ['read relative escape', 'read', { file_path: '../secret.txt' }, true],
+  ['read unknown field escape', 'notebook_edit', { notebook_path: outsideAbsolute }, true],
+  ['read nested object escape', 'multi_edit', { edits: [{ file_path: '../escape.txt', old_string: '' }] }, true],
+  ['read array escape', 'read', { paths: ['notes.txt', outsideAbsolute] }, true],
+  ['read inside allowed', 'read', { file_path: 'notes.txt' }, false],
+  ['glob bare cwd allowed', 'glob', { pattern: '*.json' }, false],
+  ['glob wildcard escape', 'glob', { pattern: '../*.json' }, true],
+  ['glob brace escape', 'glob', { pattern: '{../secret,*}.json' }, true],
+  ['glob deep dotdot escape', 'glob', { pattern: 'a/b/../../*.json' }, true],
+  ['grep include escape', 'grep', { pattern: 'x', include: '../../**/*.ts' }, true],
+  ['grep include bare allowed', 'grep', { pattern: 'x', include: '*.ts' }, false],
+  ['write prose allowed', 'write', { file_path: 'notes.md', content: 'see C:\\Windows\\win.ini and ../escape.txt' }, false],
+  ['fetch url allowed', 'fetch', { url: 'https://example.com/a/b' }, false],
+  ['deep nesting refused', 'multi_edit', deep, true],
+];
+if (process.platform === 'win32') {
+  guardCases.push(
+    ['read drive escape', 'read', { file_path: 'C:\\Windows\\win.ini' }, true],
+    ['glob drive escape', 'glob', { pattern: 'C:\\*.json' }, true],
+    ['image ref relative escape', 'acp_read_original_image', { ref: 'src\\..\\..\\..\\Windows\\win.ini' }, true],
+    ['image ref opaque allowed', 'acp_read_original_image', { ref: 'sha256:' + 'a'.repeat(64) }, false],
+  );
+}
+let guardFailures = 0;
+for (const [label, name, args, mustBlock] of guardCases) {
+  const reason = firstEscape({ name, arguments: args }, guardRoot, guardRealRoot);
+  const blocked = reason !== undefined;
+  if (blocked !== mustBlock) {
+    guardFailures += 1;
+    console.log(`GUARD ASSERT FAIL ${label}: expected ${mustBlock ? 'BLOCK' : 'ALLOW'}, got ${blocked ? reason : 'allowed'}`);
+  } else {
+    console.log(`GUARD OK ${label}`);
+  }
+}
+if (guardFailures > 0) {
+  console.log(`GUARD REGRESSION FAILED (${guardFailures})`);
+  process.exitCode = 1;
+} else {
+  console.log(`GUARD REGRESSION OK (${guardCases.length} cases)`);
+}

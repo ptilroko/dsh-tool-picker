@@ -360,7 +360,7 @@ function globReason(name, raw, root, realRoot) {
  * Running out of depth is a refusal, not a pass: an argument tree the guard cannot read is
  * one it cannot vouch for.
  */
-function firstEscape(exec, root, realRoot) {
+export function firstEscape(exec, root, realRoot) {
   const walk = (value, key, depth) => {
     if (depth > MAX_ARGUMENT_DEPTH) {
       return `访客模式：${exec.name} 的参数嵌套过深，无法确认是否越出工作区（工作区：${root}）`;
