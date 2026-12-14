@@ -180,13 +180,13 @@ plugin_manager action=install_bundle target=<本地绝对路径 或 本仓库 np
 ```json
 "engines": {
   "node": ">=22.12.0",
-  "dsh": "^0.2.0-rc.1"
+  "dsh": "^0.3.0-rc.1"
 }
 ```
 
 DSH 的插件管理器读的是 `engines.dsh`（没有时才回退到 `@deepseek-ai/*` 的 `peerDependencies`），不满足会**直接拦下安装/启用**，并给出 `nextStep`；`engines.node` 只是给 pnpm 的提示。
 
-范围取宽松的 `^0.2.0-rc.1`（覆盖整个 0.2.x）。插件用到的 `ctx.tools.view()`、`agent.ctx.tools.restrict()/guard()`、`session.requestHeader()`、`agent/created` 事件在 0.2.x 早期就已存在；如果装到确实缺这些 API 的内核上，症状是「工具列表为空 / 状态恢复不出结果」，而不是崩溃——先关掉访客模式再排查。
+范围取 `^0.3.0-rc.1`（覆盖 0.3.x）。插件用到的 `agent.ctx.tools.restrict()/guard()`、`session.requestHeader()`、`agent/created` 事件在 0.3 仍可用；工具枚举按内核版本自动适配：0.2 用 `ctx.tools.view(agent)`，0.3 用服务实例上的 `visible(agent)` / `names(agent)`（`restrictableNames` 取 `names(agent).restrictable`），对外返回同一个 `{visible, restrictableNames}` 形状。如果装到确实缺这些 API 的内核上，症状是「工具列表为空 / 状态恢复不出结果」，而不是崩溃——先关掉访客模式再排查。
 
 ## 已知限制
 

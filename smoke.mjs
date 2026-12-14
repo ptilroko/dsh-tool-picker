@@ -465,3 +465,37 @@ if (guardFailures > 0) {
 } else {
   console.log(`GUARD REGRESSION OK (${guardCases.length} cases)`);
 }
+
+// --- DSH 0.3 tool service shape (visible()/names(), no view()) -------------------
+const modernFile = join(mkdtempSync(join(tmpdir(), 'dsh-tool-picker-')), 'state.json');
+const modernWho = {
+  id: 'session-modern',
+  session: { header: { cwd: 'E:\\Documents\\deepseek-harness\\default-workspace' } },
+  ctx: agent.ctx,
+};
+const modernRegistered = [];
+const modernCtx = {
+  provide: (name, value) => modernRegistered.push([name, value]),
+  on: () => () => {},
+  agents: { get: (id) => (id === modernWho.id ? modernWho : undefined), list: () => [modernWho] },
+  tools: {
+    visible: () =>
+      new Map([
+        ['bash', { description: 'Run a shell command inside the session workspace.' }],
+        ['read', { description: 'Read a UTF-8 file and return line-numbered content.' }],
+      ]),
+    names: () => ({
+      restrictable: new Set(['bash', 'read', 'run_code', 'pwsh']),
+      known: new Set(['bash', 'read', 'run_code', 'pwsh']),
+    }),
+  },
+  inject: () => {},
+  get: () => undefined,
+};
+apply(modernCtx, { stateFile: modernFile });
+const [, modernPicker] = modernRegistered.find(([name]) => name === 'toolPicker');
+const modernBoard = modernPicker.state('session-modern');
+const modernNames = modernBoard.tools.map((tool) => tool.name);
+const modernOk = modernNames.includes('bash') && modernNames.includes('read');
+console.log('MODERN TOOL SERVICE', JSON.stringify({ ok: modernOk, names: modernNames }));
+if (!modernOk) process.exitCode = 1;

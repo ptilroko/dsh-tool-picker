@@ -430,6 +430,19 @@ export function apply(ctx, config = {}) {
   // place the definition is gone from `view`, and a switched-off row would lose its help text.
   const descriptions = new Map();
 
+  /**
+   * Enumerate the tools one agent currently sees. DSH 0.2 exposes this as
+   * `toolView(agent)`; DSH 0.3 keeps `visible(scope)` / `names(scope)` on the
+   * service instance under the old `view` shape's two fields. Support both so the
+   * plugin works on either line.
+   */
+  function toolView(agent) {
+    if (typeof ctx.tools.view === 'function') return ctx.tools.view(agent);
+    const visible = typeof ctx.tools.visible === 'function' ? ctx.tools.visible(agent) : new Map();
+    const names = typeof ctx.tools.names === 'function' ? ctx.tools.names(agent) : { restrictable: new Set(), known: new Set() };
+    return { visible, restrictableNames: names.restrictable ?? new Set(), knownNames: names.known ?? new Set() };
+  }
+
   function rememberDescriptions(view) {
     for (const [name, definition] of view.visible) {
       const text = typeof definition?.description === 'string' ? definition.description.replace(/\s+/g, ' ').trim() : '';
@@ -485,7 +498,7 @@ export function apply(ctx, config = {}) {
   }
 
   function board(sessionId, agent) {
-    const view = ctx.tools.view(agent);
+    const view = toolView(agent);
     rememberDescriptions(view);
     store.rememberTools(view.restrictableNames);
     const record = store.recordOf(sessionId);
@@ -542,7 +555,7 @@ export function apply(ctx, config = {}) {
     degraded.delete(agent.id);
 
     const problems = [];
-    const view = ctx.tools.view(agent);
+    const view = toolView(agent);
     rememberDescriptions(view);
     store.rememberTools(view.restrictableNames);
     const record = store.recordOf(agent.id);
@@ -597,7 +610,7 @@ export function apply(ctx, config = {}) {
       if (typeof toolName !== 'string' || toolName.length === 0) throw new Error('toolName must be a non-empty string');
       if (RESERVED.has(toolName)) throw new Error(`"${toolName}" is owned by the harness and cannot be switched off`);
 
-      const view = ctx.tools.view(agent);
+      const view = toolView(agent);
       if (!view.restrictableNames.has(toolName)) throw new Error(`unknown tool "${toolName}" for this session`);
 
       const record = store.recordOf(sessionId);
@@ -816,7 +829,7 @@ export function apply(ctx, config = {}) {
       if (label.length === 0) throw new Error('template name must not be empty');
       if (label.length > 60) throw new Error('template name must be at most 60 characters');
 
-      const view = ctx.tools.view(agent);
+      const view = toolView(agent);
       const record = store.recordOf(sessionId);
       const disabled = record.disabled.filter((tool) => !RESERVED.has(tool) && view.restrictableNames.has(tool));
       store.saveTemplate(label, { disabled, guest: record.guest });
@@ -830,7 +843,7 @@ export function apply(ctx, config = {}) {
       const template = store.templatesOf().find((entry) => entry.name === name);
       if (template === undefined) throw new Error(`unknown template "${String(name)}"`);
 
-      const view = ctx.tools.view(agent);
+      const view = toolView(agent);
       store.setRecord(sessionId, {
         disabled: template.tools.filter((tool) => !RESERVED.has(tool) && view.restrictableNames.has(tool)),
         guest: template.guest,
@@ -1003,7 +1016,7 @@ export function apply(ctx, config = {}) {
             .filter(Boolean);
           const now = ctx.agents.get(sessionId);
           if (now === undefined) return { kind: 'error', text: `会话 ${sessionId} 已不在运行` };
-          const view = ctx.tools.view(now);
+          const view = toolView(now);
           const unknown = names.filter((toolName) => RESERVED.has(toolName) || !view.restrictableNames.has(toolName));
           if (unknown.length > 0) return { kind: 'error', text: `未知工具：${unknown.join(', ')}` };
           // One record write and one layer rebuild for the whole list: `/tools off a b c`
@@ -1036,7 +1049,7 @@ export function apply(ctx, config = {}) {
     // anything, so it is new and the defaults apply. Every other case is restored from what
     // the log says the model saw — including "nothing was restricted".
     if (seen === undefined) return false;
-    const view = ctx.tools.view(agent);
+    const view = toolView(agent);
     // Only tools that already existed last time can be "missing because someone switched
     // them off": a tool installed after this conversation last ran is absent from its log
     // too, and denying it would hide a brand-new capability with no user action to explain it.
